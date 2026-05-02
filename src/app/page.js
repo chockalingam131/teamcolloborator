@@ -1,35 +1,43 @@
 "use client";
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback } from "react";
+import useSWR, { mutate } from "swr";
 
-const POLL_INTERVAL = 5000;
+const fetcher = (url) => fetch(url).then((res) => res.json());
 
 export default function Home() {
   const [email, setEmail] = useState("");
   const [userEmail, setUserEmail] = useState(null);
-
-  // Tab: 'tasks' | 'board'
   const [activeTab, setActiveTab] = useState("tasks");
 
-  // Tasks state
-  const [tasks, setTasks] = useState([]);
-  const [loadingTasks, setLoadingTasks] = useState(false);
+  // Tasks and Notices state
   const [title, setTitle] = useState("");
   const [assignTo, setAssignTo] = useState("");
   const [addingTask, setAddingTask] = useState(false);
   const [expandedTask, setExpandedTask] = useState(null);
-  const [comments, setComments] = useState({});
   const [commentInputs, setCommentInputs] = useState({});
   const [postingComment, setPostingComment] = useState({});
 
   // Notice board state
-  const [notices, setNotices] = useState([]);
-  const [loadingNotices, setLoadingNotices] = useState(false);
   const [noticeTitle, setNoticeTitle] = useState("");
   const [noticeMessage, setNoticeMessage] = useState("");
   const [postingNotice, setPostingNotice] = useState(false);
 
-  const pollRef = useRef(null);
+  // ── SWR Data Fetching ──────────────────────────────────────────────────────
+  const { data: tasksData, isLoading: loadingTasks } = useSWR(
+    userEmail ? "/api/tasks" : null,
+    fetcher,
+    { refreshInterval: 5000 }
+  );
+
+  const { data: noticesData, isLoading: loadingNotices } = useSWR(
+    userEmail ? "/api/notices" : null,
+    fetcher,
+    { refreshInterval: 5000 }
+  );
+
+  const tasks = tasksData?.tasks || [];
+  const notices = noticesData?.notices || [];
 
   // ── Session ────────────────────────────────────────────────────────────────
   useEffect(() => {
@@ -48,50 +56,9 @@ export default function Home() {
   const handleSignOut = () => {
     localStorage.removeItem("tc_user");
     setUserEmail(null);
-    setTasks([]);
-    setNotices([]);
-    clearInterval(pollRef.current);
   };
 
-  // ── Tasks ──────────────────────────────────────────────────────────────────
-  const fetchTasks = useCallback(async (spinner = false) => {
-    if (spinner) setLoadingTasks(true);
-    try {
-      const res = await fetch("/api/tasks");
-      const data = await res.json();
-      if (data.tasks) setTasks(data.tasks);
-    } catch (e) {
-      console.error("fetch tasks error:", e);
-    } finally {
-      if (spinner) setLoadingTasks(false);
-    }
-  }, []);
-
-  const fetchNotices = useCallback(async (spinner = false) => {
-    if (spinner) setLoadingNotices(true);
-    try {
-      const res = await fetch("/api/notices");
-      const data = await res.json();
-      if (data.notices) setNotices(data.notices);
-    } catch (e) {
-      console.error("fetch notices error:", e);
-    } finally {
-      if (spinner) setLoadingNotices(false);
-    }
-  }, []);
-
-  // Real-time polling for both
-  useEffect(() => {
-    if (!userEmail) return;
-    fetchTasks(true);
-    fetchNotices(true);
-    pollRef.current = setInterval(() => {
-      fetchTasks(false);
-      fetchNotices(false);
-    }, POLL_INTERVAL);
-    return () => clearInterval(pollRef.current);
-  }, [userEmail, fetchTasks, fetchNotices]);
-
+  // ── Actions ───────────────────────────────────────────────────────────────
   const addTask = async (e) => {
     e.preventDefault();
     if (!title.trim()) return;
@@ -110,7 +77,7 @@ export default function Home() {
       if (data.success) {
         setTitle("");
         setAssignTo("");
-        fetchTasks(false);
+        mutate("/api/tasks");
       } else {
         alert("Failed to save task: " + (data.error || "Unknown error"));
       }
@@ -122,35 +89,35 @@ export default function Home() {
   };
 
   const updateStatus = async (id, newStatus) => {
-    setTasks((prev) => prev.map((t) => (t.id === id ? { ...t, status: newStatus } : t)));
+    // Optimistic update
+    mutate(
+      "/api/tasks",
+      {
+        tasks: tasks.map((t) => (t.id === id ? { ...t, status: newStatus } : t)),
+      },
+      false
+    );
     try {
       await fetch(`/api/tasks/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ status: newStatus }),
       });
+      mutate("/api/tasks");
     } catch (e) {
       console.error("update status error:", e);
-      fetchTasks(false);
+      mutate("/api/tasks");
     }
   };
 
   // ── Comments ───────────────────────────────────────────────────────────────
-  const toggleComments = async (taskId) => {
-    if (expandedTask === taskId) { setExpandedTask(null); return; }
-    setExpandedTask(taskId);
-    if (!comments[taskId]) await fetchComments(taskId);
-  };
+  const { data: commentsData } = useSWR(
+    expandedTask ? `/api/tasks/${expandedTask}/comments` : null,
+    fetcher,
+    { refreshInterval: 5000 }
+  );
 
-  const fetchComments = async (taskId) => {
-    try {
-      const res = await fetch(`/api/tasks/${taskId}/comments`);
-      const data = await res.json();
-      if (data.comments) setComments((p) => ({ ...p, [taskId]: data.comments }));
-    } catch (e) {
-      console.error("fetch comments error:", e);
-    }
-  };
+  const currentComments = commentsData?.comments || [];
 
   const postComment = async (taskId) => {
     const text = (commentInputs[taskId] || "").trim();
@@ -165,7 +132,7 @@ export default function Home() {
       const data = await res.json();
       if (data.success) {
         setCommentInputs((p) => ({ ...p, [taskId]: "" }));
-        await fetchComments(taskId);
+        mutate(`/api/tasks/${taskId}/comments`);
       }
     } catch (e) {
       console.error("post comment error:", e);
@@ -193,7 +160,7 @@ export default function Home() {
       if (data.success) {
         setNoticeTitle("");
         setNoticeMessage("");
-        fetchNotices(false);
+        mutate("/api/notices");
       } else {
         alert("Failed to post notice: " + (data.error || "Unknown error"));
       }
@@ -209,9 +176,9 @@ export default function Home() {
 
   // ── Render ─────────────────────────────────────────────────────────────────
   return (
-    <main className="container">
+    <main className="container" role="main">
       {/* Header */}
-      <div className="glass-panel">
+      <header className="glass-panel" role="banner">
         <div className="header-row">
           <div>
             <h1 className="logo">🤝 Team Collaborator</h1>
@@ -219,31 +186,35 @@ export default function Home() {
           </div>
           {userEmail && (
             <div className="user-info">
-              <span className="user-badge">{userEmail}</span>
-              <button onClick={handleSignOut} className="btn-danger" id="sign-out-btn">Sign Out</button>
+              <span className="user-badge" aria-label={`Logged in as ${userEmail}`}>{userEmail}</span>
+              <button onClick={handleSignOut} className="btn-danger" id="sign-out-btn" aria-label="Sign out">Sign Out</button>
             </div>
           )}
         </div>
-      </div>
+      </header>
 
       {/* Sign In */}
       {!userEmail ? (
-        <div className="glass-panel auth-section">
-          <div className="auth-icon">🤝</div>
-          <h2>Join your team</h2>
+        <section className="glass-panel auth-section" aria-labelledby="auth-title">
+          <div className="auth-icon" aria-hidden="true">🤝</div>
+          <h2 id="auth-title">Join your team</h2>
           <p className="auth-sub">Enter your email to access shared tasks and the notice board</p>
-          <form onSubmit={handleSignIn} className="auth-form">
+          <form onSubmit={handleSignIn} className="auth-form" aria-label="Sign in form">
             <input id="email-input" type="email" placeholder="you@example.com"
-              value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus />
-            <button type="submit" className="btn-primary" id="continue-btn">Join →</button>
+              value={email} onChange={(e) => setEmail(e.target.value)} required autoFocus
+              aria-label="Email address" />
+            <button type="submit" className="btn-primary" id="continue-btn" aria-label="Continue to app">Join →</button>
           </form>
-        </div>
+        </section>
       ) : (
         <>
           {/* Tabs */}
-          <div className="tabs-bar">
+          <nav className="tabs-bar" role="tablist" aria-label="Main navigation tabs">
             <button
               id="tab-tasks"
+              role="tab"
+              aria-selected={activeTab === "tasks"}
+              aria-controls="panel-tasks"
               className={`tab-btn ${activeTab === "tasks" ? "active" : ""}`}
               onClick={() => setActiveTab("tasks")}
             >
@@ -251,82 +222,88 @@ export default function Home() {
             </button>
             <button
               id="tab-board"
+              role="tab"
+              aria-selected={activeTab === "board"}
+              aria-controls="panel-board"
               className={`tab-btn ${activeTab === "board" ? "active" : ""}`}
               onClick={() => setActiveTab("board")}
             >
               📌 Notice Board
             </button>
-            <span className="live-badge">🟢 Live</span>
-          </div>
+            <span className="live-badge" aria-label="Live connection active">🟢 Live</span>
+          </nav>
 
           {/* ── TASKS TAB ── */}
           {activeTab === "tasks" && (
-            <>
-              <div className="glass-panel">
+            <div id="panel-tasks" role="tabpanel" aria-labelledby="tab-tasks">
+              <section className="glass-panel" aria-label="Add new task">
                 <form onSubmit={addTask} className="add-task-form">
                   <input id="task-title-input" type="text" placeholder="Task title..."
-                    value={title} onChange={(e) => setTitle(e.target.value)} required />
+                    value={title} onChange={(e) => setTitle(e.target.value)} required
+                    aria-label="New task title" />
                   <input id="assign-to-input" type="email"
                     placeholder="Assign to (email, optional)"
-                    value={assignTo} onChange={(e) => setAssignTo(e.target.value)} />
-                  <button type="submit" className="btn-primary" id="add-task-btn" disabled={addingTask}>
+                    value={assignTo} onChange={(e) => setAssignTo(e.target.value)}
+                    aria-label="Assign to email" />
+                  <button type="submit" className="btn-primary" id="add-task-btn" disabled={addingTask} aria-label="Add task">
                     {addingTask ? "…" : "+ Add"}
                   </button>
                 </form>
-              </div>
+              </section>
 
-              <div className="glass-panel">
+              <section className="glass-panel" aria-labelledby="tasks-title">
                 <div className="section-header">
-                  <h2 className="section-title">Team Tasks</h2>
-                  <span className="task-count">{tasks.length} tasks</span>
+                  <h2 id="tasks-title" className="section-title">Team Tasks</h2>
+                  <span className="task-count" aria-label={`${tasks.length} tasks total`}>{tasks.length} tasks</span>
                 </div>
 
                 {loadingTasks ? (
-                  <div className="empty-state"><div className="spinner"></div><p>Loading...</p></div>
+                  <div className="empty-state" role="status"><div className="spinner"></div><p>Loading...</p></div>
                 ) : tasks.length === 0 ? (
                   <div className="empty-state"><p>🎉 No tasks yet. Add one above!</p></div>
                 ) : (
                   <ul className="task-list" role="list">
                     {tasks.map((task) => (
                       <li key={task.id} className="task-item-wrapper">
-                        <div className="task-item">
+                        <article className="task-item">
                           <div className="task-info">
                             <span className="task-name">{task.title}</span>
-                            <span className="task-meta">
+                            <div className="task-meta">
                               Created by <strong>{task.assignee}</strong>
                               {task.assignedTo && task.assignedTo !== task.assignee && (
                                 <> &nbsp;→&nbsp; Assigned to <strong className="assigned-chip">{task.assignedTo}</strong></>
                               )}
                               &nbsp;·&nbsp;
                               <span style={{ color: statusColor(task.status), fontWeight: 600 }}>{task.status}</span>
-                            </span>
+                            </div>
                           </div>
                           <div className="task-actions">
                             <select id={`status-${task.id}`}
                               className={`status-select ${task.status}`}
                               value={task.status}
                               onChange={(e) => updateStatus(task.id, e.target.value)}
-                              aria-label={`Status for ${task.title}`}>
+                              aria-label={`Change status for ${task.title}`}>
                               <option value="Todo">Todo</option>
                               <option value="Active">Active</option>
                               <option value="Done">Done</option>
                             </select>
                             <button className="comment-toggle"
-                              onClick={() => toggleComments(task.id)}
+                              onClick={() => setExpandedTask(expandedTask === task.id ? null : task.id)}
                               aria-expanded={expandedTask === task.id}
+                              aria-controls={`comments-panel-${task.id}`}
                               id={`comments-btn-${task.id}`}>
                               💬 {expandedTask === task.id ? "Hide" : "Comments"}
                             </button>
                           </div>
-                        </div>
+                        </article>
 
                         {expandedTask === task.id && (
-                          <div className="comment-panel" role="region" aria-label="Comments">
+                          <div id={`comments-panel-${task.id}`} className="comment-panel" role="region" aria-label={`Comments for ${task.title}`}>
                             <div className="comment-list">
-                              {(comments[task.id] || []).length === 0 ? (
+                              {currentComments.length === 0 ? (
                                 <p className="no-comments">No comments yet. Be the first!</p>
                               ) : (
-                                (comments[task.id] || []).map((c) => (
+                                currentComments.map((c) => (
                                   <div key={c.id} className="comment-item">
                                     <span className="comment-author">{c.author}</span>
                                     <p className="comment-text">{c.text}</p>
@@ -340,11 +317,13 @@ export default function Home() {
                                 placeholder="Add a comment..."
                                 value={commentInputs[task.id] || ""}
                                 onChange={(e) => setCommentInputs((p) => ({ ...p, [task.id]: e.target.value }))}
-                                onKeyDown={(e) => { if (e.key === "Enter") postComment(task.id); }} />
+                                onKeyDown={(e) => { if (e.key === "Enter") postComment(task.id); }}
+                                aria-label="New comment text" />
                               <button className="btn-primary btn-sm"
                                 onClick={() => postComment(task.id)}
                                 disabled={postingComment[task.id]}
-                                id={`comment-submit-${task.id}`}>
+                                id={`comment-submit-${task.id}`}
+                                aria-label="Post comment">
                                 {postingComment[task.id] ? "…" : "Send"}
                               </button>
                             </div>
@@ -354,52 +333,54 @@ export default function Home() {
                     ))}
                   </ul>
                 )}
-              </div>
-            </>
+              </section>
+            </div>
           )}
 
           {/* ── NOTICE BOARD TAB ── */}
           {activeTab === "board" && (
-            <>
-              <div className="glass-panel">
-                <h2 className="section-title" style={{ marginBottom: "16px" }}>📌 Post a Notice</h2>
-                <form onSubmit={postNotice} className="notice-form">
+            <div id="panel-board" role="tabpanel" aria-labelledby="tab-board">
+              <section className="glass-panel" aria-labelledby="post-notice-title">
+                <h2 id="post-notice-title" className="section-title" style={{ marginBottom: "16px" }}>📌 Post a Notice</h2>
+                <form onSubmit={postNotice} className="notice-form" aria-label="Notice posting form">
                   <input id="notice-title-input" type="text" placeholder="Notice title..."
-                    value={noticeTitle} onChange={(e) => setNoticeTitle(e.target.value)} required />
+                    value={noticeTitle} onChange={(e) => setNoticeTitle(e.target.value)} required
+                    aria-label="Notice title" />
                   <textarea id="notice-message-input" placeholder="Write your announcement..."
-                    value={noticeMessage} onChange={(e) => setNoticeMessage(e.target.value)} required rows={3} />
-                  <button type="submit" className="btn-primary" id="post-notice-btn" disabled={postingNotice}>
+                    value={noticeMessage} onChange={(e) => setNoticeMessage(e.target.value)} required rows={3}
+                    aria-label="Notice message" />
+                  <button type="submit" className="btn-primary" id="post-notice-btn" disabled={postingNotice} aria-label="Publish notice">
                     {postingNotice ? "Posting…" : "📢 Publish to Board"}
                   </button>
                 </form>
-              </div>
+              </section>
 
-              <div className="glass-panel">
+              <section className="glass-panel" aria-labelledby="notices-title">
                 <div className="section-header">
-                  <h2 className="section-title">All Announcements</h2>
-                  <span className="task-count">{notices.length} posts</span>
+                  <h2 id="notices-title" className="section-title">All Announcements</h2>
+                  <span className="task-count" aria-label={`${notices.length} notices total`}>{notices.length} posts</span>
                 </div>
 
                 {loadingNotices ? (
-                  <div className="empty-state"><div className="spinner"></div><p>Loading...</p></div>
+                  <div className="empty-state" role="status"><div className="spinner"></div><p>Loading...</p></div>
                 ) : notices.length === 0 ? (
                   <div className="empty-state"><p>📭 No notices yet. Publish one above!</p></div>
                 ) : (
                   <div className="notice-list">
                     {notices.map((n) => (
-                      <div key={n.id} className="notice-card">
-                        <div className="notice-header">
+                      <article key={n.id} className="notice-card">
+                        <header className="notice-header">
                           <span className="notice-title">{n.title}</span>
-                          <span className="notice-author">{n.author}</span>
-                        </div>
+                          <span className="notice-author" aria-label={`Author: ${n.author}`}>{n.author}</span>
+                        </header>
                         <p className="notice-message">{n.message}</p>
-                        <span className="notice-time">{new Date(n.createdAt).toLocaleString()}</span>
-                      </div>
+                        <footer className="notice-time">{new Date(n.createdAt).toLocaleString()}</footer>
+                      </article>
                     ))}
                   </div>
                 )}
-              </div>
-            </>
+              </section>
+            </div>
           )}
         </>
       )}
