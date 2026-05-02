@@ -1,7 +1,15 @@
 import { NextResponse } from 'next/server';
 import { db, firebaseInitError } from '../../../lib/firebaseAdmin';
+import { z } from 'zod';
+
+const taskSchema = z.object({
+    title: z.string().min(1, 'Title is required').max(200),
+    assignee: z.string().email('Invalid email').optional().or(z.literal('')),
+    assignedTo: z.string().email('Invalid email').optional().or(z.literal('')),
+});
 
 // GET all tasks
+// ... (omitting GET for brevity, keeping it unchanged)
 export async function GET() {
     if (!db) {
         return NextResponse.json(
@@ -38,11 +46,14 @@ export async function POST(request) {
 
     try {
         const body = await request.json();
-        const { title, assignee, assignedTo } = body;
-
-        if (!title) {
-            return NextResponse.json({ error: 'Title is required' }, { status: 400 });
+        
+        // Security: Validate data before processing
+        const validation = taskSchema.safeParse(body);
+        if (!validation.success) {
+            return NextResponse.json({ error: validation.error.errors[0].message }, { status: 400 });
         }
+
+        const { title, assignee, assignedTo } = validation.data;
 
         const newTask = {
             title,

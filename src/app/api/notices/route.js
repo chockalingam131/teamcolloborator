@@ -1,10 +1,15 @@
 import { NextResponse } from 'next/server';
 import { db, firebaseInitError } from '../../../lib/firebaseAdmin';
+import { z } from 'zod';
 
-/**
- * GET /api/notices
- * Returns all notices ordered by creation time descending.
- */
+const noticeSchema = z.object({
+    title: z.string().min(1, 'Notice title is required').max(150),
+    message: z.string().min(1, 'Notice message is required').max(1000),
+    author: z.string().email('Invalid author email').optional().or(z.literal('')),
+});
+
+// GET /api/notices
+// ...
 export async function GET() {
     if (!db) {
         return NextResponse.json({ error: firebaseInitError || 'Database not initialized' }, { status: 500 });
@@ -29,7 +34,6 @@ export async function GET() {
 /**
  * POST /api/notices
  * Publishes a new notice to the board.
- * Body: { title: string, message: string, author: string }
  */
 export async function POST(request) {
     if (!db) {
@@ -38,14 +42,14 @@ export async function POST(request) {
 
     try {
         const body = await request.json();
-        const { title, message, author } = body;
+        
+        // Security: Validate notice data
+        const validation = noticeSchema.safeParse(body);
+        if (!validation.success) {
+            return NextResponse.json({ error: validation.error.errors[0].message }, { status: 400 });
+        }
 
-        if (!title || !title.trim()) {
-            return NextResponse.json({ error: 'Notice title is required' }, { status: 400 });
-        }
-        if (!message || !message.trim()) {
-            return NextResponse.json({ error: 'Notice message is required' }, { status: 400 });
-        }
+        const { title, message, author } = validation.data;
 
         const newNotice = {
             title: title.trim(),

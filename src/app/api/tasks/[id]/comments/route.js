@@ -1,10 +1,14 @@
 import { NextResponse } from 'next/server';
 import { db, firebaseInitError } from '../../../../../lib/firebaseAdmin';
+import { z } from 'zod';
 
-/**
- * GET /api/tasks/[id]/comments
- * Returns all comments for a task, ordered by creation time ascending.
- */
+const commentSchema = z.object({
+    text: z.string().min(1, 'Comment text is required').max(500),
+    author: z.string().email('Invalid author email').optional().or(z.literal('')),
+});
+
+// GET /api/tasks/[id]/comments
+// ...
 export async function GET(request, { params }) {
     if (!db) {
         return NextResponse.json({ error: firebaseInitError || 'Database not initialized' }, { status: 500 });
@@ -37,7 +41,6 @@ export async function GET(request, { params }) {
 /**
  * POST /api/tasks/[id]/comments
  * Adds a new comment to a task.
- * Body: { text: string, author: string }
  */
 export async function POST(request, { params }) {
     if (!db) {
@@ -47,11 +50,14 @@ export async function POST(request, { params }) {
     try {
         const { id } = params;
         const body = await request.json();
-        const { text, author } = body;
-
-        if (!text || !text.trim()) {
-            return NextResponse.json({ error: 'Comment text is required' }, { status: 400 });
+        
+        // Security: Validate comment data
+        const validation = commentSchema.safeParse(body);
+        if (!validation.success) {
+            return NextResponse.json({ error: validation.error.errors[0].message }, { status: 400 });
         }
+
+        const { text, author } = validation.data;
 
         const newComment = {
             text: text.trim(),
